@@ -521,6 +521,14 @@ def _extract_xlsx_stdlib(file_path: Path) -> list[tuple[str, list[list[str]]]]:
                     for c in el:
                         if _xml_local_name(c.tag) != "c":
                             continue
+                        # Blank cells are usually omitted from the file. Pad up to the cell's
+                        # own column, but not beyond the 100 columns extract_xlsx shows.
+                        ref = re.match(r"([A-Z]{1,3})\d", c.attrib.get("r", ""))
+                        if ref and len(c):
+                            col = 0
+                            for letter in ref.group(1):
+                                col = col * 26 + ord(letter) - ord("A") + 1
+                            row_vals += [""] * (min(col - 1, 100) - len(row_vals))
                         c_type = c.attrib.get("t", "")
                         v_el = next(
                             (ch for ch in c if _xml_local_name(ch.tag) == "v"), None
