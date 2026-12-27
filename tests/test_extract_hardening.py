@@ -236,6 +236,44 @@ class TestTabularRowCaps(unittest.TestCase):
         self.assertNotIn("| App_11 |", content2)
         self.assertIn("[TRUNCATED: showing 10 of 80 data rows]", content2)
 
+    def test_extract_xlsx_stdlib_keeps_columns_after_blank_cells(self):
+        xlsx_file = self.vault_root / "raw" / "costs.xlsx"
+
+        def extract(*rows):
+            sheet_data = "".join(
+                "<row>" + "".join(
+                    f'<c r="{ref}"><v>{val}</v></c>' if val else f'<c r="{ref}" s="1"/>'
+                    for ref, val in row
+                ) + "</row>"
+                for row in rows
+            )
+            with zipfile.ZipFile(xlsx_file, "w") as zf:
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    f"<sheetData>{sheet_data}</sheetData></worksheet>",
+                )
+            with mock.patch.dict("sys.modules", {"openpyxl": None}):
+                self.assertTrue(extract_source.extract_xlsx(xlsx_file, self.vault_root, force=True))
+            return (self.vault_root / "raw" / "costs.md").read_text(encoding="utf-8")
+
+        # Writers omit blank cells, or keep an empty <c> when the cell only has a style.
+        content = extract(
+            [("A1", "Service"), ("C1", "Region"), ("D1", "Cost")],
+            [("A2", "Search"), ("B2", ""), ("D2", "800")],
+            [("D3", "50"), ("Z3", "")],
+        )
+        self.assertIn("(3 rows, 5 cols)", content)
+        self.assertIn("| Service |  | Region | Cost |  |", content)
+        self.assertIn("| Search |  |  | 800 |  |", content)
+        self.assertIn("|  |  |  | 50 |  |", content)
+
+        # Two-letter columns; a value in the last Excel column stays outside the 100 shown.
+        content = extract([("A1", "Key"), ("AB1", "Total")], [("A2", "x"), ("XFD2", "far")])
+        self.assertIn("| Key |" + "  |" * 26 + " Total |", content)
+        self.assertNotIn("far", content)
+        self.assertIn("[TRUNCATED: showing 100 of more than 100 columns]", content)
+
     def test_process_target_propagates_max_rows(self):
         csv_file = self.vault_root / "raw" / "target_test.csv"
         with open(csv_file, "w", newline="", encoding="utf-8") as f:
