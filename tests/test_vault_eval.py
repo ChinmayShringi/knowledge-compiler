@@ -141,6 +141,49 @@ class TestVaultEvalAndGraphExpansion(unittest.TestCase):
             self.assertIn("wiki/patterns/Guardrail.md", root_ids)
             self.assertIn("CONTRADICTS", {a["type"] for a in root_scan["epistemic_alerts"]})
 
+    def test_graph_expansion_resolves_superseded_by_from_the_deprecated_note(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = "wiki/concepts/eu/Retired.md"
+            sibling = "wiki/concepts/eu/Current Route.md"
+            parent = "wiki/concepts/Current Route.md"
+            other = "wiki/Current Route.md"
+            (root / legacy).parent.mkdir(parents=True)
+            (root / sibling).write_text("# Regional route\n", encoding="utf-8")
+            (root / parent).write_text("# Parent route\n", encoding="utf-8")
+            (root / other).write_text("---\ntitle: Global route\n---\n", encoding="utf-8")
+
+            (root / "log.md").write_text("## 2026-11-08\n", encoding="utf-8")
+            for version, target, expected in (
+                ("0.3", "Current%20Route.md#overview", sibling),
+                ("0.3", "../Current%20Route.md?lang=en#overview", parent),
+                ("0.3", "../missing/Current%20Route.md", None),
+                ("0.3", "x" * 1024 + "/Current%20Route.md", None),
+                ("0.3", "/wiki/Current%20Route.md", other),
+                ("0.3", "wiki/Current%20Route.md", None),
+                ("0.2", "wiki/Current%20Route.md", other),
+                (None, "wiki/Current%20Route.md", other),
+                ("0.3", "[[Global route]]", other),
+                ("0.3", "[[Current Route.md]]", other),
+            ):
+                with self.subTest(version=version, target=target):
+                    index = f'---\nokf_version: "{version}"\n---\n' if version else "# Index\n"
+                    (root / "index.md").write_text(index, encoding="utf-8")
+                    (root / legacy).write_text(
+                        "---\ntype: concept\nstatus: deprecated\n"
+                        f'superseded_by: "{target}"\n---\nlegacyroute42\n',
+                        encoding="utf-8",
+                    )
+                    result = vault_query.search_vault(root, "legacyroute42", expand_hops=1)
+                    self.assertEqual(
+                        [hit["id"] for hit in result["results"]],
+                        [expected, legacy] if expected else [legacy],
+                    )
+                    self.assertEqual(
+                        [(a["type"], {a["source"], a["related"]}) for a in result["epistemic_alerts"]],
+                        [("SUPERSEDES", {legacy, expected})] if expected else [],
+                    )
+
     def test_expand_hops_backward_compatible_and_promotes_supersedes(self) -> None:
         # Default expand_hops=0 keeps original 1.x response contract unchanged
         res0 = vault_query.search_vault(
